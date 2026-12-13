@@ -1,0 +1,81 @@
+# WA Broadcast (v0.1)
+
+A local WhatsApp broadcast app: scan a QR code, upload your customers from Excel, write one message,
+and it sends to everyone at a safe, human-like speed. Runs on your PC. Works in English, Hindi,
+Gujarati and Marathi. Can be opened from a phone on the same Wi-Fi.
+
+## Run it
+
+**Windows:** install [Node.js LTS](https://nodejs.org) (18 or newer), then double-click `start.bat`.
+The first start installs everything (a few minutes) and opens `http://localhost:3000`.
+
+**Any OS:**
+```bash
+npm install
+npm start          # real WhatsApp
+npm run mock       # demo mode: fake QR that connects by itself, nothing is really sent
+npm test           # 31 unit + API + i18n tests
+```
+`start-demo.bat` opens demo mode on Windows, which is handy for showing the app to buyers.
+
+Options (environment variables): `PORT` (default 3000), `DATA_DIR` (default `./data`),
+`CHROME_PATH` (Google Chrome path, needed for videos).
+
+## Desktop app and installer (what customers get)
+
+```bash
+npm run app        # run the desktop app (Electron window) from source
+npm run app:mock   # same, demo mode
+npm run dist       # build dist/WA-Broadcast-Setup-<version>.exe (no upload)
+npm run release    # build + upload to GitHub Releases → every customer's app auto-updates
+```
+
+- Customer data is stored in `%APPDATA%\wa-broadcast\data` (survives updates). Logs: `%APPDATA%\wa-broadcast\logs\main.log`.
+- Sending uses Google Chrome if installed, otherwise Microsoft Edge (on every Windows 10/11 PC).
+- **Auto-update:** the app checks GitHub Releases 10 s after start and every 4 hours, downloads in the
+  background, then asks "Restart now / Later" (Later = installs when the app closes).
+- **To ship a fix (e.g. after WhatsApp breaks):** `npm update whatsapp-web.js` → `npm test` → raise
+  `version` in package.json → set `GH_TOKEN` → `npm run release`.
+- The `build.publish` owner/repo in package.json must point to a **public** GitHub repo used only for
+  releases (your source code can stay private elsewhere).
+
+## Project layout
+
+```text
+src/
+  index.js        boot: store + WhatsApp + queue + web server
+  app.js          REST API, live updates (SSE), uploads
+  queue.js        campaign runner (speed, random gaps, skip/opt-out, retry, pause/resume)
+  wa/real.js      WhatsApp Web via whatsapp-web.js
+  wa/mock.js      fake WhatsApp for demo and tests
+  excel.js        sample Excel, import (xlsx/csv, Hindi headers), report export
+  phone.js        number cleaning (+91, 0-prefix, spaces, Excel scientific format)
+  template.js     {name} {company} variables and {Hi|Hello} variations
+  store.js        JSON files in data/, atomic writes
+  auth.js         phone access key (PC needs none)
+public/           the app UI (no build step) + i18n/*.json
+test/             node:test suites
+docs/SYSTEM_DESIGN.md
+```
+
+## Test on a real phone before selling (manual checklist)
+
+Use a **spare number**.
+1. `npm start` → pick language → QR appears → scan with WhatsApp → Linked devices → "Connected!".
+2. Close the app and start it again → it should connect **without** a new QR.
+3. Import 3–5 of your own numbers + one landline (should be skipped "Not on WhatsApp").
+4. Send a text campaign at **Fast** → check messages arrive with the right first name.
+5. Send with an **image**, then a **small MP4 video** (if the video fails, set the Chrome path in Settings).
+6. Reply **STOP** from one phone → it appears in Settings → "People who asked to stop"; the next campaign skips it.
+7. Start a campaign, turn the phone's internet off → campaign pauses with a reason → turn it on → Resume.
+8. Settings → Use on your phone → scan with your phone camera (same Wi-Fi) → watch progress live.
+9. Close the app mid-campaign, restart → campaign shows Paused → Resume continues where it stopped.
+
+## Known limits
+- Uses WhatsApp Web automation, which is against WhatsApp's Terms of Service. Safe speed, typing,
+  random gaps and STOP handling lower the risk of a ban but cannot remove it.
+- One WhatsApp number and one running campaign at a time.
+- whatsapp-web.js can break when WhatsApp updates; run `npm update whatsapp-web.js`.
+
+Next phases (see the design doc): Windows installer + auto-update, licensing + Razorpay,
+scheduling and auto-reply, official Cloud API mode, more languages.

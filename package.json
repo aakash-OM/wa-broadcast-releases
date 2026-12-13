@@ -1,0 +1,80 @@
+{
+  "name": "wa-broadcast",
+  "version": "0.1.0",
+  "description": "WhatsApp broadcast desktop app (QR login, runs on your PC)",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "mock": "node src/index.js --mock",
+    "test": "node --test test/*.test.js",
+    "app": "electron .",
+    "app:mock": "electron . --mock",
+    "dist": "electron-builder --win --publish never",
+    "release": "electron-builder --win --publish always"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "exceljs": "^4.4.0",
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "qrcode": "^1.5.4",
+    "whatsapp-web.js": "^1.34.8"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "supertest": "^7.3.2"
+  },
+  "author": "Atlash",
+  "build": {
+    "appId": "in.atlash.wabroadcast",
+    "productName": "WA Broadcast",
+    "copyright": "Copyright © 2026 Atlash",
+    "directories": {
+      "output": "dist",
+      "buildResources": "electron"
+    },
+    "files": [
+      "electron/main.js",
+      "electron/icon.png",
+      "src/**/*",
+      "public/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.png",
+      "artifactName": "WA-Broadcast-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WA Broadcast"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "aakash-OM",
+        "repo": "wa-broadcast-releases",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
