@@ -117,7 +117,10 @@ class RealWA extends BaseWA {
       media.data = await fs.promises.readFile(file, { encoding: 'base64' });
     }
     await this._typing(chatId, caption, opts);
+    // Timing in the log shows whether WhatsApp uploads a file again for every customer.
+    const t0 = Date.now();
     await c.sendMessage(chatId, media, { caption: caption || '', sendMediaAsDocument: !!opts.asDocument });
+    console.log(`[media] ${filename} ${((opts.size || 0) / 1048576).toFixed(1)} MB sent in ${((Date.now() - t0) / 1000).toFixed(1)} s (${media.wabKey ? 'from disk' : 'base64'})`);
   }
 }
 

@@ -129,8 +129,16 @@ These were not tested and need a person:
    to yourself: a few photos, one HEIC, one video over 16 MB, one file near 100 MB, and a
    pasted table (as text and as photo). The disk hand-off depends on the inside of WhatsApp
    Web, so this is the main risk.
-2. **Windows.** The installer builds, but was built on a Mac and not run on Windows.
-3. Then release as usual: `npm run release`. Installed apps update themselves.
+2. **Is a file uploaded again for every customer?** Not known yet. WhatsApp Web remembers files
+   by their hash and has a "check if upload exists" step, so it may reuse the first upload.
+   To find out: send one file of about 50 MB to two of your own numbers, then open the log
+   (`%APPDATA%\wa-broadcast\logs\main.log`, or the console with `npm start`) and compare the
+   two `[media] ... sent in N s` lines.
+   - Second line takes a few seconds: the upload is reused, nothing to do.
+   - Second line takes as long as the first: every customer costs a full upload. Then big
+     files to many customers are slow, and reusing the first upload should be built next.
+3. **Windows.** The installer builds, but was built on a Mac and not run on Windows.
+4. Then release as usual: `npm run release`. Installed apps update themselves.
 
 ## 6. Files changed
 
