@@ -14,7 +14,7 @@ The first start installs everything (a few minutes) and opens `http://localhost:
 npm install
 npm start          # real WhatsApp
 npm run mock       # demo mode: fake QR that connects by itself, nothing is really sent
-npm test           # 31 unit + API + i18n tests
+npm test           # every test: unit, API, translations, and the UI in a real browser
 ```
 `start-demo.bat` opens demo mode on Windows, which is handy for showing the app to buyers.
 
@@ -79,3 +79,10 @@ Use a **spare number**.
 
 Next phases (see the design doc): Windows installer + auto-update, licensing + Razorpay,
 scheduling and auto-reply, official Cloud API mode, more languages.
+
+## Tests run before every push and every release
+
+- `npm install` turns on a git hook (`.githooks/pre-push`): every `git push` first runs `npm test`, and a failing test stops the push.
+- GitHub Actions (`.github/workflows/test.yml`) runs the same tests on Windows and Linux for every push and pull request.
+- `npm run dist` and `npm run release` run the tests first, so a broken build can never reach customers.
+- The browser tests (`test/browser.test.js`) need Google Chrome or Edge; without one they are skipped.

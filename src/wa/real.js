@@ -24,6 +24,12 @@ function findChrome(preferred) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Files up to this size may fall back to the old base64 route if staging from disk fails.
+const BASE64_MAX = 48 * 1024 * 1024;
+// A 200 MB upload on a slow line takes a while; the default 3 minute limit would cut it off
+// and the retry would send the file twice.
+const PROTOCOL_TIMEOUT = 45 * 60 * 1000;
+
 class RealWA extends BaseWA {
   constructor({ dataDir, getSettings }) {
     super();
@@ -40,7 +46,7 @@ class RealWA extends BaseWA {
     const executablePath = findChrome(this.getSettings().chromePath);
     const client = new Client({
       authStrategy: new LocalAuth({ dataPath: path.join(this.dataDir, 'session') }),
-      puppeteer: { headless: true, executablePath, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] },
+      puppeteer: { headless: true, executablePath, protocolTimeout: PROTOCOL_TIMEOUT, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] },
     });
     this.client = client;
 
@@ -101,11 +107,60 @@ class RealWA extends BaseWA {
   async sendMedia(chatId, file, mimetype, caption, opts = {}) {
     const c = this._need();
     const { MessageMedia } = require('whatsapp-web.js');
-    const data = await fs.promises.readFile(file, { encoding: 'base64' });
-    const media = new MessageMedia(mimetype, data, opts.filename || path.basename(file));
+    const filename = opts.filename || path.basename(file);
+    const media = new MessageMedia(mimetype, '', filename);
+    try {
+      media.wabKey = await stageFile(c.pupPage, file, mimetype, filename);
+    } catch (e) {
+      const size = opts.size ?? (await fs.promises.stat(file)).size;
+      if (size > BASE64_MAX) throw e;
+      media.data = await fs.promises.readFile(file, { encoding: 'base64' });
+    }
     await this._typing(chatId, caption, opts);
     await c.sendMessage(chatId, media, { caption: caption || '', sendMediaAsDocument: !!opts.asDocument });
   }
 }
 
-module.exports = { RealWA, findChrome };
+// whatsapp-web.js passes a file to the WhatsApp page as one base64 string, which breaks for
+// big files (the browser connection has a message size limit, and it needs several times the
+// file size in memory). Instead the page's own Chrome reads the file from disk through a
+// hidden file input, and the library is told to use that File. Staged files are kept for the
+// rest of the session, so a campaign reads each attachment once, not once per customer.
+async function stageFile(page, file, mimetype, filename) {
+  const key = path.basename(file);
+  const ready = await page.evaluate((k) => {
+    const W = window.WWebJS;
+    if (W && !W.mediaInfoToFile.__wab) {
+      const original = W.mediaInfoToFile;
+      W.mediaInfoToFile = (info) => (info && info.wabKey && window.__wabFiles && window.__wabFiles[info.wabKey]) || original(info);
+      W.mediaInfoToFile.__wab = true;
+    }
+    window.__wabFiles = window.__wabFiles || {};
+    return !!window.__wabFiles[k];
+  }, key);
+  if (ready) return key;
+
+  const input = await page.evaluateHandle(() => {
+    const el = document.createElement('input');
+    el.type = 'file';
+    el.style.display = 'none';
+    // keep WhatsApp's own page from noticing the file being picked
+    for (const ev of ['input', 'change']) el.addEventListener(ev, (e) => e.stopPropagation());
+    document.body.appendChild(el);
+    return el;
+  });
+  try {
+    await input.uploadFile(file);
+    await page.evaluate((el, k, name, type) => {
+      const f = el.files[0];
+      if (!f) throw new Error('could not read the attachment');
+      window.__wabFiles[k] = new File([f], name, { type, lastModified: Date.now() });
+    }, input, key, filename, mimetype);
+  } finally {
+    await page.evaluate((el) => el.remove(), input).catch(() => {});
+    await input.dispose().catch(() => {});
+  }
+  return key;
+}
+
+module.exports = { RealWA, findChrome, stageFile };

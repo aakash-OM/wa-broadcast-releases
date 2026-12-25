@@ -71,7 +71,7 @@ function renderMsg(body, c, firstOption = true) {
     return c[v] || '';
   });
   out = out.replace(/\{([^{}]*\|[^{}]*)\}/g, (_, o) => { const p = o.split('|'); return (firstOption ? p[0] : p[Math.floor(Math.random() * p.length)]).trim(); });
-  return out.replace(/[ \t]{2,}/g, ' ').replace(/ +([,.!?])/g, '$1').trim();
+  return out.split(/(```[\s\S]*?```)/).map((p, i) => (i % 2 ? p : p.replace(/[ \t]{2,}/g, ' ').replace(/ +([,.!?])/g, '$1'))).join('').trim();
 }
 
 // ---------------- i18n ----------------
@@ -403,9 +403,29 @@ function addDialog() {
 }
 
 // ---------------- message editor (used by templates + wizard) ----------------
-const MEDIA_LIMITS = { image: 6, video: 2, document: 4 };
-const kindOf = (type) => (type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : 'document');
+const MEDIA_LIMITS = { files: 30, fileBytes: 200 * 1024 * 1024 };
+const INLINE_MAX = 16 * 1024 * 1024;
+// What the app can show: other images / videos (and every other file) appear as a file row.
+const kindOf = (type) => (/^image\/(jpeg|png|webp|gif)$/.test(type) ? 'image' : /^video\/(mp4|quicktime|webm|3gpp)$/.test(type) ? 'video' : 'document');
 const mediaIcon = (m) => ({ image: '🖼', video: '🎬', document: '📄' })[kindOf(m.mimetype)];
+const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+// Upload with progress, so a 100 MB video does not look stuck.
+function uploadMedia(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const fail = (code) => { const e = new Error(code); e.code = code; reject(e); };
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/media');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onerror = () => fail('SERVER_ERROR');
+    x.onload = () => {
+      let data = null;
+      try { data = JSON.parse(x.responseText); } catch (_) {}
+      if (x.status >= 200 && x.status < 300 && data) resolve(data); else fail((data && data.error) || 'SERVER_ERROR');
+    };
+    const fd = new FormData(); fd.append('file', file);
+    x.send(fd);
+  });
+}
 function mediaPreview(list) {
   if (!list || !list.length) return '';
   const one = (m) => {
@@ -417,16 +437,59 @@ function mediaPreview(list) {
   const docs = list.filter((m) => kindOf(m.mimetype) === 'document');
   return (visual.length ? `<div class="mgrid ${visual.length === 1 ? 'one' : ''}">${visual.map(one).join('')}</div>` : '') + docs.map(one).join('');
 }
+// ---- tables pasted from Excel ----
+// WhatsApp has no real tables, so a pasted sheet becomes aligned monospace text, or a photo.
+function parseTable(raw) {
+  if (!raw || !raw.includes('\t')) return null;
+  const rows = raw.replace(/\r/g, '').split('\n').filter((l) => l.trim()).slice(0, 60).map((l) => l.split('\t').slice(0, 10).map((c) => c.trim()));
+  if (rows.length < 2) return null;
+  const cols = Math.max(...rows.map((r) => r.length));
+  return rows.map((r) => Array.from({ length: cols }, (_, i) => r[i] || ''));
+}
+const isNum = (s) => /^[₹$€]?\s*-?[\d,]+(\.\d+)?\s*%?$/.test(s);
+const cellLen = (s) => [...s].length;
+// A column of numbers (prices) lines up on the right, heading included.
+const numCols = (rows) => rows[0].map((_, i) => rows.slice(1).some((r) => r[i]) && rows.slice(1).every((r) => !r[i] || isNum(r[i])));
+function tableText(rows) {
+  const w = rows[0].map((_, i) => Math.max(...rows.map((r) => cellLen(r[i]))));
+  const num = numCols(rows);
+  const line = (r) => r.map((c, i) => { const pad = ' '.repeat(w[i] - cellLen(c)); return num[i] ? pad + c : c + pad; }).join('  ').replace(/\s+$/, '');
+  return '```\n' + [line(rows[0]), w.map((n) => '-'.repeat(n)).join('  '), ...rows.slice(1).map(line)].join('\n') + '\n```';
+}
+function tableImage(rows) {
+  const font = 'system-ui, "Noto Sans Devanagari", "Noto Sans Gujarati", "Nirmala UI", sans-serif';
+  const num = numCols(rows), size = 30, padX = 22, rowH = 58, c = document.createElement('canvas'), g = c.getContext('2d');
+  const fontOf = (head) => `${head ? '700' : '400'} ${size}px ${font}`;
+  const w = rows[0].map((_, i) => Math.max(...rows.map((r, ri) => { g.font = fontOf(ri === 0); return g.measureText(r[i]).width; })) + padX * 2);
+  c.width = Math.ceil(w.reduce((a, b) => a + b, 0)) + 2; c.height = rows.length * rowH + 2;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.textBaseline = 'middle';
+  rows.forEach((r, ri) => {
+    const y = 1 + ri * rowH;
+    g.fillStyle = ri === 0 ? '#075E54' : ri % 2 ? '#fff' : '#EEF5F2'; g.fillRect(1, y, c.width - 2, rowH);
+    let x = 1;
+    r.forEach((cell, i) => {
+      g.font = fontOf(ri === 0); g.fillStyle = ri === 0 ? '#fff' : '#111';
+      const right = num[i];
+      g.textAlign = right ? 'right' : 'left';
+      g.fillText(cell, right ? x + w[i] - padX : x + padX, y + rowH / 2 + 1);
+      g.strokeStyle = '#C9D6D0'; g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, w[i], rowH);
+      x += w[i];
+    });
+  });
+  return new Promise((resolve) => c.toBlob((b) => resolve(new File([b], 'table.png', { type: 'image/png' })), 'image/png'));
+}
 function editorHtml(model) {
   const list = model.media || [];
   return `<div class="editor-tools">
       <button class="chip" data-ins="{name}">+ ${t('editor.name')}</button>
       <button class="chip" data-ins="{company}">+ ${t('editor.company')}</button>
       <button class="chip" data-ins="{Hi|Hello|Namaste}">🔀 ${t('editor.variation')}</button>
-      <label class="chip" style="cursor:pointer">📎 ${t('editor.attach')}<input type="file" id="mediaIn" accept="image/jpeg,image/png,image/webp,video/mp4,application/pdf" multiple hidden></label>
+      <label class="chip" style="cursor:pointer">📎 ${t('editor.attach')}<input type="file" id="mediaIn" multiple hidden></label>
     </div>
     <textarea class="in" id="body" placeholder="${t('editor.placeholder')}">${esc(model.body || '')}</textarea>
-    <div id="attachRow">${list.map((m, i) => `<div class="attach">${mediaIcon(m)} <span class="grow" style="flex:1">${esc(m.filename)}</span><button class="iconbtn" data-rmmedia="${i}">✕</button></div>`).join('')}</div>
+    ${model.table && (model.body || '').includes(model.table.text) ? `<div class="attach">📊 <span class="grow" style="flex:1">${t('editor.tableText')}</span><button class="chip" id="tablePhoto">🖼 ${t('editor.tablePhoto')}</button></div>` : ''}
+    <div id="attachRow">${list.map((m, i) => `<div class="attach">${mediaIcon(m)} <span class="grow" style="flex:1;overflow-wrap:anywhere">${esc(m.filename)}</span><span class="small muted">${fmtSize(m.size || 0)}</span><button class="iconbtn" data-rmmedia="${i}">✕</button></div>`).join('')}</div>
     <p class="small muted">${t('editor.attachLimit')} · ${t('editor.hint')}</p>
     <h3 style="margin-top:14px">👀 ${t('editor.preview', { name: esc((model.sample || {}).name ? String(model.sample.name).split(' ')[0] : 'Rahul') })}</h3>
     <div class="preview"><div class="bubble">${mediaPreview(list)}<div class="txt" id="pv"></div><div class="time">11:42 ✓✓</div></div></div>`;
@@ -434,39 +497,66 @@ function editorHtml(model) {
 function bindEditor(model, rerender) {
   const body = $('#body');
   const sample = model.sample || { name: 'Rahul Sharma', company: 'Sharma Traders' };
-  const upd = () => { model.body = body.value; $('#pv').textContent = renderMsg(model.body, sample) || '…'; };
+  const upd = () => {
+    model.body = body.value;
+    // ``` blocks show in a fixed-width font, the way WhatsApp shows them
+    $('#pv').innerHTML = (renderMsg(model.body, sample) || '…').split(/```([\s\S]*?)```/).map((p, i) => (i % 2 ? `<code style="display:block;white-space:pre;overflow-x:auto;font:12px ui-monospace,Consolas,monospace">${esc(p.replace(/^\n|\n$/g, ''))}</code>` : esc(p))).join('');
+  };
   body.oninput = upd; upd();
   $$('[data-ins]').forEach((b) => (b.onclick = () => {
     const s = body.selectionStart ?? body.value.length, e = body.selectionEnd ?? s;
     body.value = body.value.slice(0, s) + b.dataset.ins + body.value.slice(e);
     body.focus(); body.setSelectionRange(s + b.dataset.ins.length, s + b.dataset.ins.length); upd();
   }));
+  body.onpaste = (e) => {
+    const rows = parseTable(e.clipboardData && e.clipboardData.getData('text/plain'));
+    if (!rows) return;
+    e.preventDefault();
+    const text = tableText(rows);
+    const s = body.selectionStart ?? body.value.length, en = body.selectionEnd ?? s;
+    const before = body.value.slice(0, s), after = body.value.slice(en);
+    body.value = before + (before && !before.endsWith('\n') ? '\n' : '') + text + (after.startsWith('\n') ? '' : '\n') + after;
+    model.table = { rows, text };
+    upd(); rerender();
+  };
+  if ($('#tablePhoto')) $('#tablePhoto').onclick = async () => {
+    model.media = model.media || []; model.mediaIds = model.mediaIds || [];
+    if (model.media.length >= MEDIA_LIMITS.files) return toast(t('err.TOO_MANY_FILES'), true);
+    try {
+      toast(t('editor.uploading'));
+      const m = await uploadMedia(await tableImage(model.table.rows), () => {});
+      model.mediaIds.push(m.id); model.media.push(m);
+      body.value = model.body = body.value.replace(model.table.text, '').replace(/\n{3,}/g, '\n\n').trim();
+      model.table = null;
+      $('#toast').className = '';
+    } catch (e) { toast(errMsg(e), true); }
+    rerender();
+  };
   $('#mediaIn').onchange = async (ev) => {
     const files = [...ev.target.files]; if (!files.length) return;
     model.media = model.media || []; model.mediaIds = model.mediaIds || [];
-    const counts = { image: 0, video: 0, document: 0 };
-    for (const m of model.media) counts[kindOf(m.mimetype)]++;
-    const errKey = { image: 'err.TOO_MANY_PHOTOS', video: 'err.TOO_MANY_VIDEOS', document: 'err.TOO_MANY_PDFS' };
+    ev.target.value = '';
     const ok = [];
+    let problem = null;
     for (const f of files) {
-      const k = kindOf(f.type);
-      if (f.size > 64 * 1024 * 1024) { toast(t('err.FILE_TOO_BIG'), true); continue; }
-      if (counts[k] >= MEDIA_LIMITS[k]) { toast(t(errKey[k]), true); continue; }
-      counts[k]++; ok.push(f);
+      if (f.size > MEDIA_LIMITS.fileBytes) { problem = 'err.FILE_TOO_BIG'; continue; }
+      if (model.media.length + ok.length >= MEDIA_LIMITS.files) { problem = 'err.TOO_MANY_FILES'; continue; }
+      ok.push(f);
     }
-    if (!ok.length) return;
-    toast(t('editor.uploading'));
-    let bigVideo = false, failed = null;
-    for (const f of ok) {
-      const fd = new FormData(); fd.append('file', f);
+    if (!ok.length) return toast(t(problem), true);
+    let bigMedia = false, failed = null;
+    for (let i = 0; i < ok.length; i++) {
+      const f = ok[i];
+      const label = `${t('editor.uploading')} ${i + 1}/${ok.length}`;
+      toast(label);
       try {
-        const m = await api('POST', '/api/media', fd);
+        const m = await uploadMedia(f, (p) => toast(`${label} · ${Math.round(p * 100)}%`));
         model.mediaIds.push(m.id); model.media.push(m);
-        if (f.type.startsWith('video/') && f.size > 16 * 1024 * 1024) bigVideo = true;
+        if (/^(image|video)\//.test(m.mimetype) && m.size > INLINE_MAX) bigMedia = true;
       } catch (e) { failed = e; }
     }
     $('#toast').className = '';
-    if (failed) toast(errMsg(failed), true); else if (bigVideo) toast(t('editor.bigVideo'));
+    if (failed) toast(errMsg(failed), true); else if (problem) toast(t(problem), true); else if (bigMedia) toast(t('editor.bigVideo'));
     rerender();
   };
   $$('[data-rmmedia]').forEach((b) => (b.onclick = () => {

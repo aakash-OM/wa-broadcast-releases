@@ -7,7 +7,7 @@ const path = require('path');
 const { Store } = require('../src/store');
 const { Bus } = require('../src/events');
 const { MockWA } = require('../src/wa/mock');
-const { CampaignRunner, perHourFor } = require('../src/queue');
+const { CampaignRunner, perHourFor, sendAsDocument } = require('../src/queue');
 
 // timeScale shrinks the hour-long gaps to milliseconds: safe = 360 s → ~3.6 ms
 function setup({ contacts, timeScale = 0.00001, random } = {}) {
@@ -186,17 +186,38 @@ test('a failed attachment is retried without resending the earlier ones', async 
   assert.equal(c.items[0].status, 'sent');
 });
 
-test('attachment limits: 6 photos, 2 videos, 4 PDFs', () => {
+test('attachment limits: 30 files of any type per message', () => {
   const { runner, store } = setup();
-  const media = [];
-  for (let i = 0; i < 7; i++) media.push({ id: 'p' + i, filename: i + '.jpg', mimetype: 'image/jpeg', size: 1 });
-  for (let i = 0; i < 3; i++) media.push({ id: 'v' + i, filename: i + '.mp4', mimetype: 'video/mp4', size: 1 });
-  for (let i = 0; i < 5; i++) media.push({ id: 'd' + i, filename: i + '.pdf', mimetype: 'application/pdf', size: 1 });
+  const types = ['image/jpeg', 'video/mp4', 'application/pdf', 'application/zip'];
+  const media = Array.from({ length: 31 }, (_, i) => ({ id: 'f' + i, filename: 'f' + i, mimetype: types[i % 4], size: 1 }));
   store.set('media', media);
-  const ids = (p, n) => Array.from({ length: n }, (_, i) => p + i);
-  assert.doesNotThrow(() => runner.create({ mediaIds: [...ids('p', 6), ...ids('v', 2), ...ids('d', 4)], contactIds: ['c1'] }));
-  assert.throws(() => runner.create({ mediaIds: ids('p', 7), contactIds: ['c1'] }), /TOO_MANY_PHOTOS/);
-  assert.throws(() => runner.create({ mediaIds: ids('v', 3), contactIds: ['c1'] }), /TOO_MANY_VIDEOS/);
-  assert.throws(() => runner.create({ mediaIds: ids('d', 5), contactIds: ['c1'] }), /TOO_MANY_PDFS/);
+  const ids = (n) => media.slice(0, n).map((m) => m.id);
+  assert.doesNotThrow(() => runner.create({ mediaIds: ids(30), contactIds: ['c1'] }));
+  assert.throws(() => runner.create({ mediaIds: ids(31), contactIds: ['c1'] }), /TOO_MANY_FILES/);
   assert.throws(() => runner.create({ mediaIds: ['nope'], contactIds: ['c1'] }), /MEDIA_NOT_FOUND/);
+});
+
+test('photo / video bubbles for small known types, everything else as a file', () => {
+  const MB = 1024 * 1024;
+  assert.equal(sendAsDocument({ mimetype: 'image/jpeg', size: 3 * MB }), false);
+  assert.equal(sendAsDocument({ mimetype: 'video/quicktime', size: 8 * MB }), false);
+  assert.equal(sendAsDocument({ mimetype: 'image/png', size: 60 * MB }), true);
+  assert.equal(sendAsDocument({ mimetype: 'video/mp4', size: 100 * MB }), true);
+  assert.equal(sendAsDocument({ mimetype: 'video/x-matroska', size: MB }), true);
+  assert.equal(sendAsDocument({ mimetype: 'application/zip', size: MB }), true);
+});
+
+test('a clip WhatsApp cannot play is retried once as a file', async () => {
+  const { runner, wa, store } = setup();
+  fs.writeFileSync(store.mediaPath('m1'), 'x');
+  store.set('media', [{ id: 'm1', filename: 'IMG_1.MOV', mimetype: 'video/quicktime', size: 1000 }]);
+  const orig = wa.sendMedia.bind(wa);
+  const tries = [];
+  wa.sendMedia = (...a) => { tries.push(a[4].asDocument); if (!a[4].asDocument) throw new Error('codec'); return orig(...a); };
+  const c = runner.create({ body: 'x', mediaIds: ['m1'], contactIds: ['c1'] });
+  runner.start(c.id);
+  await until(() => c.status === 'completed');
+  assert.deepEqual(tries, [false, true]);
+  assert.equal(wa.sent.length, 1);
+  assert.equal(c.items[0].status, 'sent');
 });

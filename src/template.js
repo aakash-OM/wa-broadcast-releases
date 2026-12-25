@@ -16,7 +16,8 @@ function render(body, contact = {}, rand = Math.random) {
     const parts = opts.split('|');
     return parts[Math.floor(rand() * parts.length)].trim();
   });
-  return out.replace(/[ \t]{2,}/g, ' ').replace(/ +([,.!?])/g, '$1').trim();
+  // Tidy stray spaces, but never inside a ``` block: that is where pasted tables keep their columns.
+  return out.split(/(```[\s\S]*?```)/).map((p, i) => (i % 2 ? p : p.replace(/[ \t]{2,}/g, ' ').replace(/ +([,.!?])/g, '$1'))).join('').trim();
 }
 
 module.exports = { render, VARS };

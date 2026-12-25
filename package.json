@@ -1,6 +1,6 @@
 {
   "name": "wa-broadcast",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WhatsApp broadcast desktop app (QR login, runs on your PC)",
   "main": "electron/main.js",
   "scripts": {
@@ -9,6 +9,9 @@
     "test": "node --test test/*.test.js",
     "app": "electron .",
     "app:mock": "electron . --mock",
+    "prepare": "git config core.hooksPath .githooks || exit 0",
+    "predist": "npm test",
+    "prerelease": "npm test",
     "dist": "electron-builder --win --publish never",
     "release": "electron-builder --win --publish always"
   },
@@ -21,6 +24,7 @@
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "express": "^4.22.3",
+    "heic-convert": "^2.1.0",
     "multer": "^2.5.0",
     "qrcode": "^1.5.4",
     "whatsapp-web.js": "^1.34.8"

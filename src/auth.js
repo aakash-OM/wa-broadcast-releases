@@ -1,5 +1,6 @@
 // The PC itself never needs a key. Phones on the Wi-Fi need the access key from the QR in Settings.
 const crypto = require('crypto');
+const net = require('net');
 
 const COOKIE = 'wab_k';
 
@@ -20,6 +21,10 @@ function safeEqual(a, b) {
 
 function authMiddleware(getToken) {
   return (req, res, next) => {
+    // Only answer to localhost or a plain IP address. This stops a web page from reaching the
+    // app through a look-alike domain that points at this PC (DNS rebinding).
+    const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+    if (host !== 'localhost' && !net.isIP(host)) return res.status(403).json({ error: 'BAD_HOST' });
     req.isLocal = isLocal(req);
     if (req.isLocal) return next();
     const token = getToken();

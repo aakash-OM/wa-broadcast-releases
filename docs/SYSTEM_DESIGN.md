@@ -69,7 +69,7 @@ wa.stop() / wa.logout()
 wa.state                   // { status: starting|qr|authenticating|ready|disconnected|error, qr, me, error }
 wa.isRegistered(phone)     // → chatId | null
 wa.sendText(chatId, text, { typing })
-wa.sendMedia(chatId, filePath, mimetype, caption, { typing, asDocument })
+wa.sendMedia(chatId, filePath, mimetype, caption, { typing, asDocument, filename, size })
 wa.on('state' | 'incoming', fn)   // incoming: { from, body }
 ```
 
@@ -81,7 +81,7 @@ contacts   [{ id, name, phone, company, group, createdAt }]
 templates  [{ id, name, body, mediaIds[], createdAt }]
 media      [{ id, filename, mimetype, size, path }]          files in data/media/
 campaigns  [{ id, name, status, group, speed:{perHour,typing},
-              message:{ body, mediaIds },   (up to 6 photos, 2 videos, 4 PDFs)
+              message:{ body, mediaIds },   (up to 30 files of any type, 200 MB each)
               items:[{ contactId, name, phone, company, status, error, at }],
               counts:{ total, sent, skipped, failed, pending },
               createdAt, startedAt, finishedAt, pauseReason }]
@@ -122,7 +122,18 @@ cookie on the phone. Requests from 127.0.0.1 never need it.
 ## 7. Security and privacy
 - Server binds `0.0.0.0` so phones can reach it; every non-local request needs the 32-byte token.
 - Token can be regenerated in Settings (kicks out all phones).
-- Uploads limited (media 64 MB, sheets 10 MB) and type-checked; filenames are never trusted (stored by id).
+- Uploads limited (media 200 MB per file, sheets 10 MB); filenames are never trusted (stored by id).
+  Any file type can be attached; only photos, videos, audio and PDFs are shown inside the app, everything else is served as a download with `nosniff`.
+- The server only answers to `localhost` or a plain IP in the `Host` header (blocks DNS rebinding).
+
+## Attachments
+- Any file, up to 30 per message, 200 MB each. iPhone HEIC photos are converted to JPG on upload (`heic-convert`).
+  A Live Photo is a HEIC + MOV pair: attach both, the photo goes as a photo and the clip as a video.
+- JPG / PNG / WebP / GIF, MP4 / MOV / 3GP and common audio up to 16 MB go as a normal photo / video / audio bubble.
+  Everything else, and anything over 16 MB, goes as a file (document) in full quality.
+  If WhatsApp cannot process a clip as a video (e.g. HEVC), it is retried once as a file.
+- Big files never travel as base64: `stageFile` in `src/wa/real.js` lets the WhatsApp page's Chrome read the file
+  from disk through a hidden file input, once per session, and whatsapp-web.js is pointed at that `File`.
 - No telemetry. Data folder is the only state; backup = copy the folder.
 
 ## 8. Testing strategy
