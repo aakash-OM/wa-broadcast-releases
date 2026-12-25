@@ -4,6 +4,9 @@ A local WhatsApp broadcast app: scan a QR code, upload your customers from Excel
 and it sends to everyone at a safe, human-like speed. Runs on your PC. Works in English, Hindi,
 Gujarati and Marathi. Can be opened from a phone on the same Wi-Fi.
 
+**New in 0.2.0:** any file up to 200 MB, 30 files per message, iPhone photos, tables from Excel.
+See [docs/WHATS_NEW_0.2.0.md](docs/WHATS_NEW_0.2.0.md) for what changed and how it works.
+
 ## Run it
 
 **Windows:** install [Node.js LTS](https://nodejs.org) (18 or newer), then double-click `start.bat`.
