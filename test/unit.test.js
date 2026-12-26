@@ -99,3 +99,8 @@ test('excel: report workbook has every item', async () => {
   await wb.xlsx.load(buf);
   assert.equal(wb.worksheets[0].rowCount, 3);
 });
+
+test('template: a pasted table keeps its column spacing', () => {
+  const body = 'Hi {name} ,  rates:\n```\nItem      Rate\n--------  ----\nGanesh 6"   450\n```\nThanks  !';
+  assert.equal(render(body, { name: 'Rahul Sharma' }), 'Hi Rahul, rates:\n```\nItem      Rate\n--------  ----\nGanesh 6"   450\n```\nThanks!');
+});

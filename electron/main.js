@@ -24,6 +24,12 @@ function log(level, ...args) {
 }
 const logger = { info: (...a) => log('INFO', ...a), warn: (...a) => log('WARN', ...a), error: (...a) => log('ERROR', ...a), debug: () => {} };
 
+// The server's own console output (send timings, errors) goes to the same log file.
+for (const [k, level] of [['log', 'INFO'], ['warn', 'WARN'], ['error', 'ERROR']]) {
+  const orig = console[k].bind(console);
+  console[k] = (...a) => { log(level, ...a); orig(...a); };
+}
+
 let win = null;
 let core = null;   // { config, store, wa, runner, app } from src/index.js boot()
 let server = null;

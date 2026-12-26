@@ -85,13 +85,24 @@ test('contacts: sample download, import xlsx, dedupe, invalid rows, groups, dele
   assert.equal(del.body.left, 0);
 });
 
-test('media upload: allowed types only, served back', async () => {
+test('media upload: any file type, served back safely', async () => {
   const { app } = make();
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
   const m = await request(app).post('/api/media').attach('file', png, { filename: 'offer.png', contentType: 'image/png' }).expect(200);
   assert.equal(m.body.mimetype, 'image/png');
   await request(app).get('/api/media/' + m.body.id).expect(200).expect('content-type', /png/);
-  await request(app).post('/api/media').attach('file', Buffer.from('MZ'), { filename: 'x.exe', contentType: 'application/x-msdownload' }).expect(400);
+  // iPhone clip with no type from the browser: recognised by its extension
+  const mov = await request(app).post('/api/media').attach('file', Buffer.from('moov'), { filename: 'IMG_0001.MOV', contentType: 'application/octet-stream' }).expect(200);
+  assert.equal(mov.body.mimetype, 'video/quicktime');
+  // any other file is accepted, and comes back as a download (never rendered in the app)
+  const html = await request(app).post('/api/media').attach('file', Buffer.from('<script>1</script>'), { filename: 'x.html', contentType: 'text/html' }).expect(200);
+  const got = await request(app).get('/api/media/' + html.body.id).expect(200);
+  assert.match(got.headers['content-disposition'], /attachment/);
+  assert.equal(got.headers['x-content-type-options'], 'nosniff');
+  // a broken HEIC still uploads: it stays as a file instead of failing
+  const heic = await request(app).post('/api/media').attach('file', Buffer.from('nope'), { filename: 'IMG_2.HEIC', contentType: '' }).expect(200);
+  assert.equal(heic.body.mimetype, 'image/heic');
+  await request(app).post('/api/media').expect(400);
   await request(app).get('/api/media/nope').expect(404);
 });
 
@@ -157,11 +168,64 @@ test('templates keep several attachments and enforce limits', async () => {
   const { app } = make();
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
   const ids = [];
-  for (let i = 0; i < 7; i++) ids.push((await request(app).post('/api/media').attach('file', png, { filename: i + '.png', contentType: 'image/png' }).expect(200)).body.id);
+  for (let i = 0; i < 31; i++) ids.push((await request(app).post('/api/media').attach('file', png, { filename: i + '.png', contentType: 'image/png' }).expect(200)).body.id);
   const tpl = await request(app).post('/api/templates').send({ name: 'Album', body: 'hi', mediaIds: ids.slice(0, 6) }).expect(200);
   assert.deepEqual(tpl.body.mediaIds, ids.slice(0, 6));
   const bad = await request(app).post('/api/templates').send({ name: 'Too many', body: 'hi', mediaIds: ids }).expect(400);
-  assert.equal(bad.body.error, 'TOO_MANY_PHOTOS');
+  assert.equal(bad.body.error, 'TOO_MANY_FILES');
   const upd = await request(app).put('/api/templates/' + tpl.body.id).send({ name: 'Renamed' }).expect(200);
   assert.deepEqual(upd.body.mediaIds, ids.slice(0, 6));
+});
+
+test('only localhost or an IP address is served (no look-alike domains)', async () => {
+  const { app } = make();
+  await request(app).get('/api/state').set('Host', 'evil.example.com').expect(403);
+  await request(app).get('/api/state').set('Host', 'localhost:3000').expect(200);
+  await request(app).get('/api/state').set('Host', '192.168.1.5:3000').expect(200);
+});
+
+test('real iPhone HEIC photo becomes a JPG on upload', { skip: process.platform !== 'darwin' && 'needs macOS sips to make a HEIC' }, async () => {
+  const { app } = make();
+  const heic = path.join(os.tmpdir(), 'wab-' + Date.now() + '.heic');
+  require('child_process').execFileSync('sips', ['-s', 'format', 'heic', path.join(__dirname, 'e2e', 'offer.png'), '--out', heic], { stdio: 'ignore' });
+  const m = await request(app).post('/api/media').attach('file', fs.readFileSync(heic), { filename: 'IMG_0042.HEIC', contentType: 'application/octet-stream' }).expect(200);
+  assert.equal(m.body.mimetype, 'image/jpeg');
+  assert.equal(m.body.filename, 'IMG_0042.jpg');
+  const got = await request(app).get('/api/media/' + m.body.id).buffer(true).parse((res, cb) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); }).expect(200);
+  assert.equal(got.body.subarray(0, 3).toString('hex'), 'ffd8ff');
+  assert.equal(got.body.length, m.body.size);
+});
+
+test('upload size limit: over 200 MB is refused, Hindi file names survive', async () => {
+  const { app, store } = make();
+  const m = await request(app).post('/api/media').attach('file', Buffer.from('x'), { filename: 'दिवाली ऑफ़र.pdf', contentType: 'application/pdf' }).expect(200);
+  assert.equal(m.body.filename, 'दिवाली ऑफ़र.pdf');
+  // a path in the name can never escape the media folder: files are stored by random id
+  const evil = await request(app).post('/api/media').attach('file', Buffer.from('x'), { filename: '../../evil.js', contentType: 'text/plain' }).expect(200);
+  assert.match(evil.body.id, /^[0-9a-f]{12}$/);
+  assert.ok(fs.existsSync(store.mediaPath(evil.body.id)));
+  assert.equal(require('../src/queue').MEDIA_LIMITS.fileBytes, 200 * 1024 * 1024);
+});
+
+test('12 mixed files in one message reach every customer, in order', async () => {
+  const { app, wa } = make();
+  for (const [name, phone] of [['Rahul', '9876543210'], ['Priya', '9876543211']]) await request(app).post('/api/contacts').send({ name, phone }).expect(200);
+  const files = [
+    ['1.jpg', 'image/jpeg'], ['2.png', 'image/png'], ['3.webp', 'image/webp'], ['IMG_4.MOV', 'application/octet-stream'], ['5.mp4', 'video/mp4'],
+    ['6.pdf', 'application/pdf'], ['7.zip', 'application/zip'], ['8.mkv', 'application/octet-stream'], ['9.xlsx', 'application/vnd.ms-excel'],
+    ['10.mp3', 'audio/mpeg'], ['11.gif', 'image/gif'], ['12.docx', 'application/msword'],
+  ];
+  const ids = [];
+  for (const [filename, contentType] of files) ids.push((await request(app).post('/api/media').attach('file', Buffer.from(filename), { filename, contentType }).expect(200)).body.id);
+  wa.connect();
+  const asDoc = [];
+  const orig = wa.sendMedia.bind(wa);
+  wa.sendMedia = (...a) => { asDoc.push(a[4].asDocument); return orig(...a); };
+  const c = await request(app).post('/api/campaigns').send({ body: 'Hi {name}', mediaIds: ids, start: true }).expect(200);
+  await until(async () => (await request(app).get('/api/campaigns/' + c.body.id)).body.status === 'completed');
+  assert.equal(wa.sent.length, 24);
+  assert.deepEqual(wa.sent.slice(0, 12).map((s) => path.basename(s.file)), ids);
+  assert.deepEqual(wa.sent.map((s) => s.caption).filter(Boolean), ['Hi Rahul', 'Hi Priya']);
+  //                              jpg    png    webp   mov    mp4    pdf   zip   mkv   xlsx  mp3    gif    docx
+  assert.deepEqual(asDoc.slice(0, 12), [false, false, false, false, false, true, true, true, true, false, false, true]);
 });

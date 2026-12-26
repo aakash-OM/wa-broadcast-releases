@@ -5,10 +5,13 @@ const { render } = require('./template');
 
 const SPEEDS = { safe: 10, normal: 20, fast: 30 };
 const MAX_PER_HOUR = 60;
-const BIG_VIDEO = 16 * 1024 * 1024;
-const MEDIA_LIMITS = { image: 6, video: 2, document: 4 };
+// Any file type can be attached. WhatsApp shows these as a photo / video / audio bubble;
+// everything else, and anything over 16 MB, goes as a file (document) at full quality.
+const MEDIA_LIMITS = { files: 30, fileBytes: 200 * 1024 * 1024 };
+const INLINE_MAX = 16 * 1024 * 1024;
+const INLINE_TYPES = /^(image\/(jpeg|png|webp|gif)|video\/(mp4|3gpp|quicktime)|audio\/(mpeg|mp4|ogg|aac))$/;
 
-const mediaKind = (m) => (m.mimetype.startsWith('image/') ? 'image' : m.mimetype.startsWith('video/') ? 'video' : 'document');
+const sendAsDocument = (m) => !INLINE_TYPES.test(m.mimetype) || m.size > INLINE_MAX;
 
 // Accepts the new { mediaIds: [] } or the older single { mediaId }.
 function mediaIdsOf(b) {
@@ -17,18 +20,11 @@ function mediaIdsOf(b) {
   return b.mediaId ? [String(b.mediaId)] : [];
 }
 
-// Checks every id exists and the photo / video / PDF limits are respected.
+// Checks every id exists and the per-message file limit is respected.
 function checkMedia(store, ids) {
   const all = store.get('media');
-  const counts = { image: 0, video: 0, document: 0 };
-  for (const id of ids) {
-    const m = all.find((x) => x.id === id);
-    if (!m) throw httpError(400, 'MEDIA_NOT_FOUND');
-    counts[mediaKind(m)]++;
-  }
-  if (counts.image > MEDIA_LIMITS.image) throw httpError(400, 'TOO_MANY_PHOTOS');
-  if (counts.video > MEDIA_LIMITS.video) throw httpError(400, 'TOO_MANY_VIDEOS');
-  if (counts.document > MEDIA_LIMITS.document) throw httpError(400, 'TOO_MANY_PDFS');
+  for (const id of ids) if (!all.some((x) => x.id === id)) throw httpError(400, 'MEDIA_NOT_FOUND');
+  if (ids.length > MEDIA_LIMITS.files) throw httpError(400, 'TOO_MANY_FILES');
   return ids;
 }
 
@@ -238,9 +234,17 @@ class CampaignRunner {
         if (media.length) {
           for (let i = item.part || 0; i < media.length; i++) {
             const m = media[i];
-            const asDocument = m.mimetype.startsWith('video/') && m.size > BIG_VIDEO;
+            const asDocument = sendAsDocument(m);
             // The text goes as the caption of the first attachment; typing only shows once.
-            await this.wa.sendMedia(chatId, this.store.mediaPath(m.id), m.mimetype, i === 0 ? text : '', { ...opts, typing: opts.typing && i === 0, asDocument, filename: m.filename });
+            const send = (doc) => this.wa.sendMedia(chatId, this.store.mediaPath(m.id), m.mimetype, i === 0 ? text : '', { ...opts, typing: opts.typing && i === 0, asDocument: doc, filename: m.filename, size: m.size });
+            try {
+              await send(asDocument);
+            } catch (e) {
+              // WhatsApp could not process it as a photo / video (e.g. an iPhone HEVC clip):
+              // send the same file as a document instead of failing the contact.
+              if (asDocument || !this.wa.ready) throw e;
+              await send(true);
+            }
             item.part = i + 1;
           }
         } else {
@@ -263,4 +267,4 @@ function mark(item, status, error) {
 
 function httpError(status, code) { const e = new Error(code); e.status = status; e.code = code; return e; }
 
-module.exports = { CampaignRunner, MEDIA_LIMITS, mediaIdsOf, checkMedia, SPEEDS, perHourFor, countItems, summary, httpError };
+module.exports = { CampaignRunner, MEDIA_LIMITS, sendAsDocument, mediaIdsOf, checkMedia, SPEEDS, perHourFor, countItems, summary, httpError };

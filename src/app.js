@@ -13,7 +13,23 @@ const { authMiddleware, localOnly } = require('./auth');
 
 const pkg = require('../package.json');
 const LANGS = ['en', 'hi', 'gu', 'mr'];
-const MEDIA_TYPES = /^(image\/(jpeg|png|webp|gif)|video\/(mp4|3gpp|quicktime)|application\/pdf)$/;
+// Browsers often send no type (or a generic one) for iPhone files, so trust the extension then.
+const EXT_TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', heif: 'image/heif',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', '3gp': 'video/3gpp', mkv: 'video/x-matroska', avi: 'video/x-msvideo', webm: 'video/webm',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', aac: 'audio/aac', wav: 'audio/wav', pdf: 'application/pdf',
+};
+// Only these are shown inside the app; every other upload is served as a download.
+const SAFE_INLINE = /^(image\/(jpeg|png|webp|gif)|video\/|audio\/|application\/pdf$)/;
+const extOf = (name) => (/\.([a-z0-9]+)$/i.exec(name) || [])[1]?.toLowerCase() || '';
+
+// iPhone photos (HEIC) do not open in WhatsApp, so they are turned into JPG once, on upload.
+async function heicToJpeg(file) {
+  const convert = require('heic-convert');
+  const out = await convert({ buffer: await fs.promises.readFile(file), format: 'JPEG', quality: 0.92 });
+  await fs.promises.writeFile(file, Buffer.from(out));
+  return (await fs.promises.stat(file)).size;
+}
 const XLSX_EXT = /\.(xlsx|csv)$/i;
 
 function lanIp() {
@@ -39,8 +55,8 @@ function createApp({ config, store, wa, bus, runner }) {
       destination: path.join(store.dir, 'media'),
       filename: (_req, _f, cb) => cb(null, newId()),
     }),
-    limits: { fileSize: 64 * 1024 * 1024 },
-    fileFilter: (_req, f, cb) => cb(null, MEDIA_TYPES.test(f.mimetype)),
+    limits: { fileSize: MEDIA_LIMITS.fileBytes },
+    defParamCharset: 'utf8', // keeps Hindi / Gujarati file names readable
   });
 
   // ---------- state & live events ----------
@@ -201,13 +217,22 @@ function createApp({ config, store, wa, bus, runner }) {
   });
 
   // ---------- media ----------
-  app.post('/api/media', mediaUpload.single('file'), (req, res) => {
-    if (!req.file) throw httpError(400, 'BAD_MEDIA_TYPE');
-    const m = { id: req.file.filename, filename: path.basename(req.file.originalname).slice(0, 120), mimetype: req.file.mimetype, size: req.file.size, createdAt: new Date().toISOString() };
+  app.post('/api/media', mediaUpload.single('file'), wrap(async (req, res) => {
+    if (!req.file) throw httpError(400, 'NO_FILE');
+    const m = { id: req.file.filename, filename: path.basename(req.file.originalname).slice(0, 120) || 'file', mimetype: req.file.mimetype, size: req.file.size, createdAt: new Date().toISOString() };
+    const byExt = EXT_TYPES[extOf(m.filename)];
+    if (byExt && (!m.mimetype || m.mimetype === 'application/octet-stream' || /hei[cf]/.test(byExt))) m.mimetype = byExt;
+    if (/^image\/hei[cf]/.test(m.mimetype)) {
+      try {
+        m.size = await heicToJpeg(req.file.path);
+        m.mimetype = 'image/jpeg';
+        m.filename = m.filename.replace(/\.[a-z0-9]+$/i, '') + '.jpg';
+      } catch (e) { console.error('[media] HEIC conversion failed, sending as a file:', e.message); }
+    }
     store.get('media').push(m);
     store.save('media');
     res.json(m);
-  });
+  }));
 
   app.get('/api/media/:id/meta', (req, res) => {
     const m = store.get('media').find((x) => x.id === req.params.id);
@@ -218,6 +243,8 @@ function createApp({ config, store, wa, bus, runner }) {
   app.get('/api/media/:id', (req, res) => {
     const m = store.get('media').find((x) => x.id === req.params.id);
     if (!m || !fs.existsSync(store.mediaPath(m.id))) throw httpError(404, 'NOT_FOUND');
+    res.set('X-Content-Type-Options', 'nosniff');
+    if (!SAFE_INLINE.test(m.mimetype)) res.attachment(m.filename);
     res.type(m.mimetype).sendFile(store.mediaPath(m.id));
   });
 

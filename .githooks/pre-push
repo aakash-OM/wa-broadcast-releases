@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs every test before each push. If anything fails, the push is stopped.
+echo "Running all tests before push..."
+npm test || { echo; echo "Tests failed: push stopped. Fix them and push again."; exit 1; }
